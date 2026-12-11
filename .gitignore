@@ -1,0 +1,17 @@
+.DS_Store
+build/
+*.app/
+*.zip
+*.log
+__pycache__/
+
+node_modules
+
+# Generated static web application
+/Web/static-dist/
+/Web/cloudflare-dist/
+/.wrangler/
+/Web/.wrangler/
+
+# Rebuilt from the vector source
+Assets/CherryMac.iconset/

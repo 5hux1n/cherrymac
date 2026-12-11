@@ -1,0 +1,19 @@
+name: Check CherryMac
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: php -l Web/index.php
+      - run: node --check Web/assets/app.js
+      - run: node --check Web/worker.js
+      - run: python3 Web/build-cloudflare.py

@@ -1,0 +1,943 @@
+import AppKit
+
+// Automator and the system Services menu own execution; CherryMac does not
+// remain running to watch the Calculator key.
+enum MacApplicationShortcut:CaseIterable {
+    case calculator, finder, mail, music
+    var title:String{switch self{case .calculator:return "计算器";case .finder:return "Finder";case .mail:return "邮件";case .music:return "音乐"}}
+    var identifier:String{switch self{case .calculator:return "calculator";case .finder:return "finder";case .mail:return "mail";case .music:return "music"}}
+    var serviceName:String{"CherryMac 打开"+title}
+    var serviceBundleID:String{switch self{case .calculator:return "local.cherrymac.calculator-service";case .finder:return "local.cherrymac.finder-service";case .mail:return "local.cherrymac.mail-service";case .music:return "local.cherrymac.music-service"}}
+    var applicationBundleID:String{switch self{case .calculator:return "com.apple.calculator";case .finder:return "com.apple.finder";case .mail:return "com.apple.mail";case .music:return "com.apple.Music"}}
+    var applicationPath:String{switch self{case .calculator:return "/System/Applications/Calculator.app";case .finder:return "/System/Library/CoreServices/Finder.app";case .mail:return "/System/Applications/Mail.app";case .music:return "/System/Applications/Music.app"}}
+    var usage:UInt8{switch self{case .calculator:return 6;case .finder:return 9;case .mail:return 16;case .music:return 19}}
+    var equivalent:String{switch self{case .calculator:return "^~@c";case .finder:return "^~@f";case .mail:return "^~@m";case .music:return "^~@p"}}
+    var record:[UInt8]{[0x20,0x0d,usage]}
+}
+
+enum ApplicationShortcutService {
+    static func configureApplicationMenu(){
+        let main=NSMenu(),appItem=NSMenuItem(),appMenu=NSMenu(title:"CherryMac")
+        appItem.submenu=appMenu;main.addItem(appItem)
+        for (title,action) in [("关于 CherryMac",#selector(ProductInformation.showAbout)),("打开网页版…",#selector(ProductInformation.openWeb)),("作者网站…",#selector(ProductInformation.openAuthor))]{
+            let entry=NSMenuItem(title:title,action:action,keyEquivalent:"");entry.target=ProductInformation.shared;appMenu.addItem(entry)
+        }
+        appMenu.addItem(.separator())
+        let services=NSMenu(title:"服务"),item=NSMenuItem(title:"服务",action:nil,keyEquivalent:"")
+        item.submenu=services;appMenu.addItem(item);appMenu.addItem(.separator())
+        let quit=NSMenuItem(title:"退出 CherryMac",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q");quit.target=NSApp;appMenu.addItem(quit)
+        let edit=NSMenu(title:"编辑"),editItem=NSMenuItem(title:"编辑",action:nil,keyEquivalent:"");editItem.submenu=edit;main.addItem(editItem)
+        for (title,action,key) in [("撤销","undo:","z"),("剪切","cut:","x"),("拷贝","copy:","c"),("粘贴","paste:","v"),("全选","selectAll:","a")]{edit.addItem(NSMenuItem(title:title,action:Selector(action),keyEquivalent:key))}
+        NSApp.servicesMenu=services;NSApp.mainMenu=main
+        NSApp.registerServicesMenuSendTypes([.string,.fileURL],returnTypes:[])
+        NSUpdateDynamicServices()
+    }
+    static func definition(system:[String:Any],shortcut:MacApplicationShortcut) throws -> (info:[String:Any],document:[String:Any]) {
+        let name=shortcut.serviceName,bundleID=shortcut.serviceBundleID
+        let actionPath="/System/Library/Automator/Run Shell Script.action"
+        guard let accepts=system["AMAccepts"],let provides=system["AMProvides"],let version=system["CFBundleVersion"] as? String,let actionClass=system["NSPrincipalClass"] as? String else{throw HardwareError(message:"系统缺少 Automator Shell Script 动作。")}
+        let parameters:[String:Any]=["COMMAND_STRING":"/usr/bin/open -b \(shortcut.applicationBundleID)","shell":"/bin/zsh","inputMethod":0,"source":"","CheckedForUserDefaultShell":false]
+        let action:[String:Any]=["ActionBundlePath":actionPath,"ActionName":"Run Shell Script","ActionParameters":parameters,"AMAccepts":accepts,"AMProvides":provides,"AMActionVersion":version,"AMApplication":["Automator"],"AMParameterProperties":Dictionary(uniqueKeysWithValues:parameters.keys.map{($0, [String:Any]())}),"BundleIdentifier":"com.apple.RunShellScript","Class Name":actionClass,"CanShowWhenRun":true,"CanShowSelectedItemsWhenRun":false,"CFBundleVersion":version,"UUID":UUID().uuidString,"InputUUID":UUID().uuidString,"OutputUUID":UUID().uuidString]
+        let info:[String:Any]=["CFBundleIdentifier":bundleID,"CFBundleName":name,"CFBundlePackageType":"BNDL","CFBundleVersion":"1","NSServices":[["NSMenuItem":["default":name],"NSMessage":"runWorkflowAsService","NSRequiredContext":[String:Any](),"NSSendTypes":[String]()]]]
+        let document:[String:Any]=["AMDocumentVersion":"2","actions":[["action":action,"isViewVisible":true]],"connectors":[String:Any](),"workflowMetaData":["workflowTypeIdentifier":"com.apple.Automator.servicesMenu","serviceInputTypeIdentifier":"com.apple.Automator.nothing","serviceOutputTypeIdentifier":"com.apple.Automator.nothing","serviceProcessesInput":false]]
+        return (info,document)
+    }
+    static func install(_ shortcut:MacApplicationShortcut) throws {
+        let name=shortcut.serviceName,bundleID=shortcut.serviceBundleID
+        guard FileManager.default.fileExists(atPath:shortcut.applicationPath)else{throw HardwareError(message:"系统中未找到\(shortcut.title)，尚未安装快捷操作。")}
+        let systemData=try Data(contentsOf:URL(fileURLWithPath:"/System/Library/Automator/Run Shell Script.action/Contents/Info.plist"))
+        guard let system=try PropertyListSerialization.propertyList(from:systemData,format:nil) as? [String:Any] else{throw HardwareError(message:"系统缺少 Automator Shell Script 动作。")}
+        let files=try definition(system:system,shortcut:shortcut)
+        let domain="pbs" as CFString
+        let originalPreferenceValue=CFPreferencesCopyAppValue("NSServicesStatus" as CFString,domain)
+        guard originalPreferenceValue==nil || originalPreferenceValue is [String:Any] else{throw HardwareError(message:"系统服务偏好格式无效，未安装快捷操作。")}
+        var preferences=originalPreferenceValue as? [String:Any] ?? [:]
+        let key="\(bundleID) - \(name) - runWorkflowAsService",legacyKey="(null) - \(name) - runWorkflowAsService"
+        guard !preferences.contains(where:{entry in
+            entry.key != key && entry.key != legacyKey && ((entry.value as? [String:Any])?["key_equivalent"] as? String)?.lowercased()==shortcut.equivalent
+        })else{throw HardwareError(message:"该组合键已被其他系统快捷操作使用，请先在系统键盘设置中调整。未更改服务或键位。")}
+        let directory=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Services/\(name).workflow/Contents")
+        let existingInfo=directory.appendingPathComponent("Info.plist")
+        if FileManager.default.fileExists(atPath:directory.deletingLastPathComponent().path){
+            guard let existing=(try? PropertyListSerialization.propertyList(from:Data(contentsOf:existingInfo),format:nil)) as? [String:Any],existing["CFBundleIdentifier"] as? String==bundleID else{throw HardwareError(message:"同名快捷操作不是 CherryMac 创建的，未覆盖。")}
+        }
+        let manager=FileManager.default,workflow=directory.deletingLastPathComponent()
+        let workflowExisted=manager.fileExists(atPath:workflow.path)
+        let serialized=try [("Info.plist",files.info),("document.wflow",files.document)].map{file,object in
+            (directory.appendingPathComponent(file),try PropertyListSerialization.data(fromPropertyList:object,format:.xml,options:0))
+        }
+        // Capture all touched files before the first mutation. Unrelated files
+        // and preference entries are never removed during rollback.
+        let originals=try serialized.map{url,_ -> Data? in
+            if !manager.fileExists(atPath:url.path){return nil}
+            let values=try url.resourceValues(forKeys:[.isSymbolicLinkKey,.isRegularFileKey])
+            guard values.isSymbolicLink != true,values.isRegularFile==true else{throw HardwareError(message:"快捷操作文件不是普通文件，未修改。")}
+            return try Data(contentsOf:url)
+        }
+        let originalEntry=preferences[key],originalLegacy=preferences[legacyKey]
+        func samePreference(_ left:Any?,_ right:Any?)->Bool{
+            switch (left,right){case (nil,nil):return true
+            case (let left?,let right?):return NSDictionary(dictionary:["value":left]).isEqual(NSDictionary(dictionary:["value":right]))
+            default:return false}
+        }
+        func currentPreferences()throws->[String:Any]{
+            guard let value=CFPreferencesCopyAppValue("NSServicesStatus" as CFString,domain)else{return [:]}
+            guard let result=value as? [String:Any]else{throw HardwareError(message:"系统服务偏好格式已改变，停止修改。")};return result
+        }
+        func registerServices()throws{
+            let process=Process();process.executableURL=URL(fileURLWithPath:"/System/Library/CoreServices/pbs");process.arguments=["-update"]
+            try process.run();process.waitUntilExit()
+            guard process.terminationStatus==0 else{throw HardwareError(message:"系统快捷操作注册失败。")}
+            NSUpdateDynamicServices()
+        }
+        var installedEntry:[String:Any]?,preferencesTouched=false,registrationAttempted=false
+        do{
+            try manager.createDirectory(at:directory,withIntermediateDirectories:true)
+            for (url,data) in serialized{try data.write(to:url,options:.atomic)}
+            // Re-read to preserve preference edits made while files were saved.
+            preferences=try currentPreferences()
+            guard samePreference(preferences[key],originalEntry),samePreference(preferences[legacyKey],originalLegacy)else{throw HardwareError(message:"此快捷操作的系统设置已被其他程序修改，停止安装。")}
+            guard !preferences.contains(where:{entry in entry.key != key && entry.key != legacyKey && ((entry.value as? [String:Any])?["key_equivalent"] as? String)?.lowercased()==shortcut.equivalent})else{throw HardwareError(message:"组合键已被其他系统快捷操作占用，停止安装。")}
+            preferences.removeValue(forKey:legacyKey)
+            var entry=preferences[key] as? [String:Any] ?? [:]
+            entry["key_equivalent"]=shortcut.equivalent;entry["enabled_services_menu"]=true;entry["enabled_context_menu"]=true
+            entry["presentation_modes"]=["ServicesMenu":true,"ContextMenu":true];preferences[key]=entry;installedEntry=entry
+            preferencesTouched=true
+            CFPreferencesSetAppValue("NSServicesStatus" as CFString,preferences as CFDictionary,domain)
+            guard CFPreferencesAppSynchronize(domain)else{throw HardwareError(message:"系统快捷键偏好保存失败。")}
+            registrationAttempted=true;try registerServices()
+        }catch{
+            let failure=error.localizedDescription;var rollbackFailures:[String]=[]
+            for (index,item) in serialized.enumerated(){
+                let (url,newData)=item,oldData=originals[index]
+                do{
+                    let current=manager.fileExists(atPath:url.path) ? try Data(contentsOf:url):nil
+                    if current==oldData{continue}
+                    guard current==newData else{throw HardwareError(message:"文件已被其他程序改变，未覆盖：\(url.lastPathComponent)")}
+                    if let oldData{try oldData.write(to:url,options:.atomic)}else{try manager.removeItem(at:url)}
+                }catch{rollbackFailures.append(error.localizedDescription)}
+            }
+            if !workflowExisted{
+                // Remove only empty directories created by this installation.
+                for url in [directory,workflow]{
+                    do{if manager.fileExists(atPath:url.path),try manager.contentsOfDirectory(atPath:url.path).isEmpty{try manager.removeItem(at:url)}}
+                    catch{rollbackFailures.append(error.localizedDescription)}
+                }
+            }
+            if preferencesTouched{
+                do{
+                    var current=try currentPreferences()
+                    for (entryKey,original,written) in [(key,originalEntry,installedEntry as Any?),(legacyKey,originalLegacy,nil as Any?)]{
+                        if samePreference(current[entryKey],original){continue}
+                        guard samePreference(current[entryKey],written)else{rollbackFailures.append("系统快捷操作设置已被其他程序改变，未覆盖："+entryKey);continue}
+                        if let original{current[entryKey]=original}else{current.removeValue(forKey:entryKey)}
+                    }
+                    if current.isEmpty,originalPreferenceValue==nil{CFPreferencesSetAppValue("NSServicesStatus" as CFString,nil,domain)}
+                    else{CFPreferencesSetAppValue("NSServicesStatus" as CFString,current as CFDictionary,domain)}
+                    guard CFPreferencesAppSynchronize(domain)else{throw HardwareError(message:"原快捷键偏好恢复失败。")}
+                }catch{rollbackFailures.append(error.localizedDescription)}
+            }
+            if registrationAttempted{
+                do{try registerServices()}catch{rollbackFailures.append("恢复服务注册："+error.localizedDescription)}
+            }
+            throw HardwareError(message:"安装失败：\(failure)\n"+(rollbackFailures.isEmpty ? "已恢复本次修改的文件和快捷键设置；键位草稿未改变。":"部分恢复未完成："+rollbackFailures.joined(separator:"；")+"。键位草稿未改变。"))
+        }
+    }
+}
+
+// Preserve the existing calculator API and workflow identity.
+enum CalculatorService {
+    static let name=MacApplicationShortcut.calculator.serviceName
+    static let bundleID=MacApplicationShortcut.calculator.serviceBundleID
+    static func configureApplicationMenu(){ApplicationShortcutService.configureApplicationMenu()}
+    static func definition(system:[String:Any])throws->(info:[String:Any],document:[String:Any]){try ApplicationShortcutService.definition(system:system,shortcut:.calculator)}
+    static func install()throws{try ApplicationShortcutService.install(.calculator)}
+}
+
+
+final class ProductInformation:NSObject {
+    static let shared=ProductInformation()
+    static let webURL=URL(string:"https://cherrymac.weiaifadian.com")!
+    @objc func openWeb(){NSWorkspace.shared.open(Self.webURL)}
+    @objc func openAuthor(){NSWorkspace.shared.open(URL(string:"https://mjh.im")!)}
+    @objc func showAbout(){
+        let credits=NSMutableAttributedString(string:"作者 Junhong\n",attributes:[.font:NSFont.systemFont(ofSize:13)])
+        credits.append(NSAttributedString(string:"网页版",attributes:[.link:Self.webURL]))
+        credits.append(NSAttributedString(string:"  ·  "))
+        credits.append(NSAttributedString(string:"mjh.im",attributes:[.link:URL(string:"https://mjh.im")!]))
+        NSApp.orderFrontStandardAboutPanel(options:[.credits:credits]);NSApp.activate(ignoringOtherApps:true)
+    }
+}
+
+struct SimpleKeyPreset:Decodable {
+    let id:String;let group:String;let label:String;let record:[UInt8];let macApp:String?
+    static let all:[SimpleKeyPreset] = try! JSONDecoder().decode([SimpleKeyPreset].self,from:Data(catalog.utf8))
+    private static let catalog = #"""
+[
+  {
+    "id": "delete-forward",
+    "group": "常用功能",
+    "label": "删除右侧字符（Win Del）",
+    "record": [
+      32,
+      0,
+      76
+    ]
+  },
+  {
+    "id": "backspace",
+    "group": "常用功能",
+    "label": "删除左侧字符（Backspace）",
+    "record": [
+      32,
+      0,
+      42
+    ]
+  },
+  {
+    "id": "refresh",
+    "group": "常用功能",
+    "label": "刷新页面（Win F5）",
+    "record": [
+      32,
+      8,
+      21
+    ]
+  },
+  {
+    "id": "screenshot",
+    "group": "常用功能",
+    "label": "截图：框选区域",
+    "record": [
+      32,
+      10,
+      33
+    ]
+  },
+  {
+    "id": "screenshot-full",
+    "group": "常用功能",
+    "label": "截图：整个屏幕",
+    "record": [
+      32,
+      10,
+      32
+    ]
+  },
+  {
+    "id": "screenshot-tools",
+    "group": "常用功能",
+    "label": "打开截图工具栏",
+    "record": [
+      32,
+      10,
+      34
+    ]
+  },
+  {
+    "id": "copy",
+    "group": "编辑与文件",
+    "label": "复制",
+    "record": [
+      32,
+      8,
+      6
+    ]
+  },
+  {
+    "id": "paste",
+    "group": "编辑与文件",
+    "label": "粘贴",
+    "record": [
+      32,
+      8,
+      25
+    ]
+  },
+  {
+    "id": "cut",
+    "group": "编辑与文件",
+    "label": "剪切",
+    "record": [
+      32,
+      8,
+      27
+    ]
+  },
+  {
+    "id": "undo",
+    "group": "编辑与文件",
+    "label": "撤销",
+    "record": [
+      32,
+      8,
+      29
+    ]
+  },
+  {
+    "id": "redo",
+    "group": "编辑与文件",
+    "label": "重做",
+    "record": [
+      32,
+      10,
+      29
+    ]
+  },
+  {
+    "id": "select-all",
+    "group": "编辑与文件",
+    "label": "全选",
+    "record": [
+      32,
+      8,
+      4
+    ]
+  },
+  {
+    "id": "save",
+    "group": "编辑与文件",
+    "label": "保存",
+    "record": [
+      32,
+      8,
+      22
+    ]
+  },
+  {
+    "id": "find",
+    "group": "编辑与文件",
+    "label": "查找",
+    "record": [
+      32,
+      8,
+      9
+    ]
+  },
+  {
+    "id": "print",
+    "group": "编辑与文件",
+    "label": "打印",
+    "record": [
+      32,
+      8,
+      19
+    ]
+  },
+  {
+    "id": "new",
+    "group": "编辑与文件",
+    "label": "新建",
+    "record": [
+      32,
+      8,
+      17
+    ]
+  },
+  {
+    "id": "open",
+    "group": "编辑与文件",
+    "label": "打开文件",
+    "record": [
+      32,
+      8,
+      18
+    ]
+  },
+  {
+    "id": "paste-style",
+    "group": "编辑与文件",
+    "label": "粘贴并匹配样式",
+    "record": [
+      32,
+      14,
+      25
+    ]
+  },
+  {
+    "id": "home",
+    "group": "文本移动与删除",
+    "label": "移到行首（Win Home）",
+    "record": [
+      32,
+      8,
+      80
+    ]
+  },
+  {
+    "id": "end",
+    "group": "文本移动与删除",
+    "label": "移到行尾（Win End）",
+    "record": [
+      32,
+      8,
+      79
+    ]
+  },
+  {
+    "id": "doc-home",
+    "group": "文本移动与删除",
+    "label": "移到文稿开头（Win Ctrl+Home）",
+    "record": [
+      32,
+      8,
+      82
+    ]
+  },
+  {
+    "id": "doc-end",
+    "group": "文本移动与删除",
+    "label": "移到文稿末尾（Win Ctrl+End）",
+    "record": [
+      32,
+      8,
+      81
+    ]
+  },
+  {
+    "id": "word-left",
+    "group": "文本移动与删除",
+    "label": "向左移动一个词",
+    "record": [
+      32,
+      4,
+      80
+    ]
+  },
+  {
+    "id": "word-right",
+    "group": "文本移动与删除",
+    "label": "向右移动一个词",
+    "record": [
+      32,
+      4,
+      79
+    ]
+  },
+  {
+    "id": "delete-word",
+    "group": "文本移动与删除",
+    "label": "删除左侧一个词",
+    "record": [
+      32,
+      4,
+      42
+    ]
+  },
+  {
+    "id": "delete-line",
+    "group": "文本移动与删除",
+    "label": "删除到行首",
+    "record": [
+      32,
+      8,
+      42
+    ]
+  },
+  {
+    "id": "select-line-left",
+    "group": "文本移动与删除",
+    "label": "选中到行首",
+    "record": [
+      32,
+      10,
+      80
+    ]
+  },
+  {
+    "id": "select-line-right",
+    "group": "文本移动与删除",
+    "label": "选中到行尾",
+    "record": [
+      32,
+      10,
+      79
+    ]
+  },
+  {
+    "id": "page-up",
+    "group": "文本移动与删除",
+    "label": "向上翻页（Page Up）",
+    "record": [
+      32,
+      0,
+      75
+    ]
+  },
+  {
+    "id": "page-down",
+    "group": "文本移动与删除",
+    "label": "向下翻页（Page Down）",
+    "record": [
+      32,
+      0,
+      78
+    ]
+  },
+  {
+    "id": "new-tab",
+    "group": "浏览器与标签页",
+    "label": "新建标签页",
+    "record": [
+      32,
+      8,
+      23
+    ]
+  },
+  {
+    "id": "close-tab",
+    "group": "浏览器与标签页",
+    "label": "关闭标签页／窗口",
+    "record": [
+      32,
+      8,
+      26
+    ]
+  },
+  {
+    "id": "restore-tab",
+    "group": "浏览器与标签页",
+    "label": "重新打开关闭的标签页",
+    "record": [
+      32,
+      10,
+      23
+    ]
+  },
+  {
+    "id": "address",
+    "group": "浏览器与标签页",
+    "label": "定位地址栏",
+    "record": [
+      32,
+      8,
+      15
+    ]
+  },
+  {
+    "id": "next-tab",
+    "group": "浏览器与标签页",
+    "label": "下一个标签页",
+    "record": [
+      32,
+      1,
+      43
+    ]
+  },
+  {
+    "id": "prev-tab",
+    "group": "浏览器与标签页",
+    "label": "上一个标签页",
+    "record": [
+      32,
+      3,
+      43
+    ]
+  },
+  {
+    "id": "back",
+    "group": "浏览器与标签页",
+    "label": "后退",
+    "record": [
+      32,
+      8,
+      47
+    ]
+  },
+  {
+    "id": "forward",
+    "group": "浏览器与标签页",
+    "label": "前进",
+    "record": [
+      32,
+      8,
+      48
+    ]
+  },
+  {
+    "id": "reload-hard",
+    "group": "浏览器与标签页",
+    "label": "重新载入并忽略缓存",
+    "record": [
+      32,
+      10,
+      21
+    ]
+  },
+  {
+    "id": "zoom-in",
+    "group": "浏览器与标签页",
+    "label": "放大",
+    "record": [
+      32,
+      8,
+      46
+    ]
+  },
+  {
+    "id": "zoom-out",
+    "group": "浏览器与标签页",
+    "label": "缩小",
+    "record": [
+      32,
+      8,
+      45
+    ]
+  },
+  {
+    "id": "zoom-reset",
+    "group": "浏览器与标签页",
+    "label": "恢复默认缩放",
+    "record": [
+      32,
+      8,
+      39
+    ]
+  },
+  {
+    "id": "switch-app",
+    "group": "Mac 系统与窗口",
+    "label": "切换应用（Win Alt+Tab）",
+    "record": [
+      32,
+      8,
+      43
+    ]
+  },
+  {
+    "id": "switch-app-back",
+    "group": "Mac 系统与窗口",
+    "label": "反向切换应用",
+    "record": [
+      32,
+      10,
+      43
+    ]
+  },
+  {
+    "id": "switch-window",
+    "group": "Mac 系统与窗口",
+    "label": "切换当前应用窗口",
+    "record": [
+      32,
+      8,
+      53
+    ]
+  },
+  {
+    "id": "minimize",
+    "group": "Mac 系统与窗口",
+    "label": "最小化窗口",
+    "record": [
+      32,
+      8,
+      16
+    ]
+  },
+  {
+    "id": "hide-app",
+    "group": "Mac 系统与窗口",
+    "label": "隐藏当前应用",
+    "record": [
+      32,
+      8,
+      11
+    ]
+  },
+  {
+    "id": "quit-app",
+    "group": "Mac 系统与窗口",
+    "label": "退出当前应用",
+    "record": [
+      32,
+      8,
+      20
+    ]
+  },
+  {
+    "id": "fullscreen",
+    "group": "Mac 系统与窗口",
+    "label": "切换全屏",
+    "record": [
+      32,
+      9,
+      9
+    ]
+  },
+  {
+    "id": "mission-control",
+    "group": "Mac 系统与窗口",
+    "label": "查看所有窗口",
+    "record": [
+      32,
+      1,
+      82
+    ]
+  },
+  {
+    "id": "spotlight",
+    "group": "Mac 系统与窗口",
+    "label": "打开聚焦搜索",
+    "record": [
+      32,
+      8,
+      44
+    ]
+  },
+  {
+    "id": "emoji",
+    "group": "Mac 系统与窗口",
+    "label": "表情与符号",
+    "record": [
+      32,
+      9,
+      44
+    ]
+  },
+  {
+    "id": "lock",
+    "group": "Mac 系统与窗口",
+    "label": "锁定屏幕（Win+L）",
+    "record": [
+      32,
+      9,
+      20
+    ]
+  },
+  {
+    "id": "force-quit",
+    "group": "Mac 系统与窗口",
+    "label": "打开强制退出窗口",
+    "record": [
+      32,
+      12,
+      41
+    ]
+  },
+  {
+    "id": "rename",
+    "group": "Finder 文件管理",
+    "label": "重命名（Win F2）",
+    "record": [
+      32,
+      0,
+      40
+    ]
+  },
+  {
+    "id": "trash",
+    "group": "Finder 文件管理",
+    "label": "移到废纸篓",
+    "record": [
+      32,
+      8,
+      42
+    ]
+  },
+  {
+    "id": "info",
+    "group": "Finder 文件管理",
+    "label": "显示文件简介",
+    "record": [
+      32,
+      8,
+      12
+    ]
+  },
+  {
+    "id": "new-folder",
+    "group": "Finder 文件管理",
+    "label": "新建文件夹",
+    "record": [
+      32,
+      10,
+      17
+    ]
+  },
+  {
+    "id": "go-folder",
+    "group": "Finder 文件管理",
+    "label": "前往文件夹",
+    "record": [
+      32,
+      10,
+      10
+    ]
+  },
+  {
+    "id": "enclosing-folder",
+    "group": "Finder 文件管理",
+    "label": "打开上层文件夹",
+    "record": [
+      32,
+      8,
+      82
+    ]
+  },
+  {
+    "id": "quick-look",
+    "group": "Finder 文件管理",
+    "label": "快速查看",
+    "record": [
+      32,
+      0,
+      44
+    ]
+  },
+  {
+    "id": "show-hidden",
+    "group": "Finder 文件管理",
+    "label": "显示／隐藏隐藏文件",
+    "record": [
+      32,
+      10,
+      55
+    ]
+  },
+  {
+    "id": "applications",
+    "group": "Finder 文件管理",
+    "label": "打开应用程序文件夹",
+    "record": [
+      32,
+      10,
+      4
+    ]
+  },
+  {
+    "id": "downloads",
+    "group": "Finder 文件管理",
+    "label": "打开下载文件夹",
+    "record": [
+      32,
+      12,
+      15
+    ]
+  },
+  {
+    "id": "calculator",
+    "group": "打开 Mac 应用",
+    "label": "打开计算器",
+    "record": [
+      32,
+      13,
+      6
+    ],
+    "macApp": "calculator"
+  },
+  {
+    "id": "finder",
+    "group": "打开 Mac 应用",
+    "label": "打开 Finder",
+    "record": [
+      32,
+      13,
+      9
+    ],
+    "macApp": "finder"
+  },
+  {
+    "id": "mail",
+    "group": "打开 Mac 应用",
+    "label": "打开邮件",
+    "record": [
+      32,
+      13,
+      16
+    ],
+    "macApp": "mail"
+  },
+  {
+    "id": "music",
+    "group": "打开 Mac 应用",
+    "label": "打开音乐",
+    "record": [
+      32,
+      13,
+      19
+    ],
+    "macApp": "music"
+  },
+  {
+    "id": "play",
+    "group": "音量与媒体",
+    "label": "播放／暂停",
+    "record": [
+      48,
+      205,
+      0
+    ]
+  },
+  {
+    "id": "previous",
+    "group": "音量与媒体",
+    "label": "上一曲",
+    "record": [
+      48,
+      182,
+      0
+    ]
+  },
+  {
+    "id": "next",
+    "group": "音量与媒体",
+    "label": "下一曲",
+    "record": [
+      48,
+      181,
+      0
+    ]
+  },
+  {
+    "id": "mute",
+    "group": "音量与媒体",
+    "label": "静音",
+    "record": [
+      48,
+      226,
+      0
+    ]
+  },
+  {
+    "id": "volume-down",
+    "group": "音量与媒体",
+    "label": "音量降低",
+    "record": [
+      48,
+      234,
+      0
+    ]
+  },
+  {
+    "id": "volume-up",
+    "group": "音量与媒体",
+    "label": "音量增加",
+    "record": [
+      48,
+      233,
+      0
+    ]
+  },
+  {
+    "id": "stop",
+    "group": "音量与媒体",
+    "label": "停止播放",
+    "record": [
+      48,
+      183,
+      0
+    ]
+  },
+  {
+    "id": "disabled",
+    "group": "其他",
+    "label": "禁用这个按键",
+    "record": [
+      32,
+      0,
+      0
+    ]
+  }
+]
+"""#
+}

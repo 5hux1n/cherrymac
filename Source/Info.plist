@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>CherryMac</string>
+	<key>CFBundleExecutable</key>
+	<string>CherryMac</string>
+	<key>CFBundleIconFile</key>
+	<string>CherryMac</string>
+	<key>CFBundleIdentifier</key>
+	<string>local.cherrymac.adapter</string>
+	<key>CFBundleName</key>
+	<string>CherryMac</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.0</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>CherryMac setup</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>cherrymac</string>
+			</array>
+		</dict>
+	</array>
+	<key>CFBundleVersion</key>
+	<string>100</string>
+	<key>CherryMacAuthor</key>
+	<string>Junhong</string>
+	<key>CherryMacAuthorWebsite</key>
+	<string>https://mjh.im</string>
+	<key>CherryMacWebsite</key>
+	<string>https://cherrymac.weiaifadian.com</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>LSUIElement</key>
+	<false/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright © 2026 Junhong</string>
+	<key>NSInputMonitoringUsageDescription</key>
+	<string>读取 CHERRY 键盘配置及按键状态，防止按键未松开时改写键位；可选 Mac 快捷键适配不记录输入内容。</string>
+</dict>
+</plist>
